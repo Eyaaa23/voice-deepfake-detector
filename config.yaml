@@ -1,0 +1,73 @@
+# ============================================================
+# Central configuration.
+# Edit the paths under `datasets:` to point at wherever you
+# downloaded/extracted each dataset on your machine.
+# Everything else has sane defaults - only touch it if you
+# know you want to change it.
+# ============================================================
+
+audio:
+  sample_rate: 16000
+  clip_seconds: 3
+  n_mfcc: 20
+  n_mels: 128
+  mel_time_frames: 130   # fixed width for spectrogram padding/cropping
+
+datasets:
+  # ---- ASVspoof 2019 Logical Access ----
+  asvspoof2019:
+    root: "C:/datasets/LA/LA"
+    train_protocol: "ASVspoof2019_LA_cm_protocols/ASVspoof2019.LA.cm_protocols/ASVspoof2019.LA.cm.train.trn.txt"
+    dev_protocol: "ASVspoof2019_LA_cm_protocols/ASVspoof2019.LA.cm_protocols/ASVspoof2019.LA.cm.dev.trl.txt"
+    eval_protocol: "ASVspoof2019_LA_cm_protocols/ASVspoof2019.LA.cm_protocols/ASVspoof2019.LA.cm.eval.trl.txt"
+    train_audio_dir: "ASVspoof2019_LA_train/flac"
+    dev_audio_dir: "ASVspoof2019_LA_dev/flac"
+    eval_audio_dir: "ASVspoof2019_LA_eval/flac"
+    audio_ext: ".flac"
+
+  # ---- ASVspoof 2021 DF ----
+  asvspoof2021:
+    root: "C:/datasets"
+    eval_protocol: "DF-keys-full/keys/DF/CM/trial_metadata.txt"
+    eval_audio_dir:
+      - "ASVspoof2021_DF_eval_part00/ASVspoof2021_DF_eval/flac"
+      - "ASVspoof2021_DF_eval_part01/ASVspoof2021_DF_eval/flac"
+      - "ASVspoof2021_DF_eval_part02/ASVspoof2021_DF_eval/flac"
+      - "ASVspoof2021_DF_eval_part03/ASVspoof2021_DF_eval/flac"
+    audio_ext: ".flac"
+
+  # ---- WaveFake ----
+  wavefake:
+    root: "C:/datasets"
+    real_dir: "C:/datasets/LJSpeech-1.1/LJSpeech-1.1/wavs"
+    fake_dirs:
+      - "generated_audio/generated_audio/ljspeech_melgan"
+      - "generated_audio/generated_audio/ljspeech_parallel_wavegan"
+      - "generated_audio/generated_audio/ljspeech_multi_band_melgan"
+      - "generated_audio/generated_audio/ljspeech_full_band_melgan"
+      - "generated_audio/generated_audio/ljspeech_hifiGAN"
+      - "generated_audio/generated_audio/ljspeech_waveglow"
+    audio_ext: ".wav"
+
+  # ---- In-The-Wild ----
+  in_the_wild:
+    root: "C:/datasets/release_in_the_wild/release_in_the_wild"
+    meta_csv: "meta.csv"
+    audio_dir: "."
+    audio_ext: ".wav"
+
+split:
+  train: 0.70
+  val: 0.15
+  test: 0.15
+  random_state: 42
+
+training:
+  baseline:
+    n_estimators: 300
+    random_state: 42
+  cnn:
+    epochs: 20
+    batch_size: 32
+    lr: 0.001
+    val_split: 0.15

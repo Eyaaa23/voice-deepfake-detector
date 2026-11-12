@@ -1,0 +1,30 @@
+{
+  "n_samples": 71237,
+  "threshold": 0.5,
+  "accuracy": 0.6795204739110294,
+  "precision_fake": 0.9968051118210862,
+  "recall_fake": 0.6446886446886447,
+  "f1_fake": 0.7829806650316546,
+  "auc": 0.9542426466915302,
+  "eer": 0.1059141864873183,
+  "confusion_matrix": {
+    "labels": [
+      "real",
+      "fake"
+    ],
+    "matrix": [
+      [
+        7223,
+        132
+      ],
+      [
+        22698,
+        41184
+      ]
+    ]
+  },
+  "model": "models\\cnn_model1.pt",
+  "model_type": "cnn",
+  "manifest": "manifests\\asvspoof2019.csv",
+  "split": "test"
+}

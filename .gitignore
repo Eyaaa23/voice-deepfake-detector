@@ -1,0 +1,23 @@
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# never commit raw or processed audio
+data/
+features_cache/
+*.wav
+*.flac
+*.mp3
+
+# trained models can be large; keep out of git unless you use LFS
+models/*.joblib
+models/*.pt
+
+# local secrets
+.env
+manifests/*.csv
+src/manifests/
+__pycache__/
+*.joblib
+*.pt

@@ -1,0 +1,2 @@
+dataset,n_samples,accuracy,precision_fake,recall_fake,f1_fake,auc,eer
+in_the_wild,1000,0.373,0.37237237237237236,1.0,0.5426695842450766,0.4527429628107664,0.5295613314156564
