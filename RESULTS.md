@@ -1,6 +1,6 @@
 # What changed when the recording source changed?
 
-The November 2026 runs used genuine speech as class 0 and synthetic speech as class 1. Model 1 was a CNN trained without augmentation. Model 2 used waveform transformations and spectrogram masking. The archived reports contain CNN metrics only, so the random forest is excluded from the comparison.
+The evaluation reports archived on November 12, 2026, use genuine speech as class 0 and synthetic speech as class 1. Model 1 was a CNN trained without augmentation. Model 2 used waveform transformations and spectrogram masking. The archived reports contain CNN metrics only, so the random forest is excluded from the comparison.
 
 ## Same benchmark, different errors
 

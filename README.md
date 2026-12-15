@@ -1,12 +1,16 @@
 # Voice deepfake detection
 
+**Cybersecurity internship project · July–September 2026**
+
 **Can a detector recognize synthetic speech from a dataset it has never seen?** This two-person cybersecurity project compares a random forest on MFCCs with two convolutional networks on log-mel spectrograms. The second CNN uses audio augmentation during training.
 
 On the archived WaveFake test split, both CNNs achieved **85.7% accuracy while classifying every recording as synthetic**. Six out of seven clips were synthetic. A constant prediction earned the same accuracy, and neither network ranked clips much better than chance.
 
 [Read the results](RESULTS.md) · [Inspect the training pipeline](src/run_all_experiments.py) · [Run a local test](#quick-start)
 
-## Results from the November 2026 experiments
+## Cross-dataset results
+
+We developed the project locally during the internship. The [November 12 import](https://github.com/Eyaaa23/voice-deepfake-detector/commit/7b39d38d9318b8d2c12ba8bbab119b466905a317) brought the code and evaluation reports into this repository. The [December 15 update](https://github.com/Eyaaa23/voice-deepfake-detector/commit/5d44a0ece62a384d94a6aae586a5d3fd8199d60f) added automated tests and revised the training and inference code. The table below uses the original reports.
 
 | Evaluation set | Clips | CNN ROC AUC | Augmented CNN ROC AUC |
 | --- | ---: | ---: | ---: |
