@@ -1,87 +1,57 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-<meta charset="UTF-8">
-<title>Voice Deepfake Detector — Demo</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice classification lab</title>
 <style>
-  body { font-family: -apple-system, Segoe UI, Roboto, sans-serif; max-width: 560px;
-         margin: 60px auto; padding: 0 20px; color: #1b1b1f; }
-  h1 { font-size: 22px; }
-  p.sub { color: #666; margin-top: -8px; }
-  .card { border: 1px solid #ddd; border-radius: 12px; padding: 24px; margin-top: 24px; }
-  input[type=file] { display: block; margin: 12px 0; }
-  input[type=text] { width: 100%; padding: 8px; box-sizing: border-box; margin-top: 4px; }
-  button { background: #111; color: white; border: none; padding: 10px 18px;
-           border-radius: 8px; cursor: pointer; font-size: 14px; }
-  button:disabled { background: #999; cursor: not-allowed; }
-  #result { margin-top: 18px; font-size: 18px; font-weight: 600; }
-  .real { color: #1a7f37; }
-  .fake { color: #cf222e; }
-  .meta { color: #666; font-size: 13px; font-weight: 400; margin-top: 4px; }
-  label { font-size: 13px; color: #444; }
+ body{margin:auto;padding:9vh 6vw;max-width:38rem;background:#f2f6fa;color:#142743;font:17px/1.55 system-ui}
+ article{background:white;padding:clamp(1rem,5vw,2rem);border:1px solid #d1dce6;border-radius:18px}
+ h1{line-height:1.1;letter-spacing:-.04em;margin:.4em 0}
+ small{color:#086057;letter-spacing:.1em;font-weight:bold}
+ input,button,output{display:block;margin:1.2rem 0;max-width:100%;font:inherit}
+ button{background:#075e56;color:white;border:none;padding:.65rem 1.3rem;border-radius:.5rem;cursor:pointer}
+ button:disabled{opacity:.5}meter{width:100%;height:1.5rem}footer{color:#445971;font-size:.92rem}
 </style>
-</head>
-<body>
-  <h1>Voice Deepfake / Audio Fraud Detector</h1>
-  <p class="sub">Upload a short clip (2–5s) and check whether it looks like a real or an AI-cloned voice.</p>
-
-  <div class="card">
-    <label for="apiUrl">API URL</label>
-    <input type="text" id="apiUrl" value="http://127.0.0.1:8000/analyze">
-
-    <label for="apiKey">API key (X-API-Key)</label>
-    <input type="text" id="apiKey" value="dev-local-key">
-
-    <input type="file" id="audioFile" accept="audio/*">
-    <button onclick="analyze()" id="btn">Check if this voice is real</button>
-
-    <div id="result"></div>
-  </div>
-
-  <p class="meta">Only test this with your own voice or voices you have explicit consent to use
-  (see Step 4.2 / 12.3 of the build guide). Nothing here is a production fraud system.</p>
-
+<main>
+<small>LOCAL AUDIO EXPERIMENT</small>
+<h1>Voice classification lab</h1>
+<p>Compare a short recording with patterns learned from genuine and synthetic speech.</p>
+<article>
+<form>
+<label for="key">Local API key</label>
+<input type="password" id="key" autocomplete="off" required>
+<label for="clip">WAV or FLAC · up to 15 MiB · first 3 seconds</label>
+<input required type="file" id="clip" name="file" accept=".wav,.flac">
+<button>Analyze clip</button>
+</form>
+<output aria-live="polite">Checking local model…</output>
+<meter hidden min="0" max="1" aria-label="Synthetic speech score"></meter>
+</article>
+<footer><p>Use recordings you have permission to process. Scores above or equal to 0.5 receive the synthetic label. Scores are uncalibrated and cannot establish whether a speaker is genuine.</p></footer>
+</main>
 <script>
-async function analyze() {
-  const fileInput = document.getElementById('audioFile');
-  const resultEl = document.getElementById('result');
-  const btn = document.getElementById('btn');
-  const apiUrl = document.getElementById('apiUrl').value;
-  const apiKey = document.getElementById('apiKey').value;
-
-  if (!fileInput.files[0]) {
-    resultEl.innerHTML = '<span class="fake">Pick an audio file first.</span>';
-    return;
-  }
-
-  const formData = new FormData();
-  formData.append('file', fileInput.files[0]);
-
-  btn.disabled = true;
-  resultEl.innerText = 'Analyzing...';
-
+const form=document.querySelector('form'), message=document.querySelector('output');
+const button=document.querySelector('button'), meter=document.querySelector('meter');
+button.disabled=true;
+fetch('/health').then(r=>r.json()).then(data=>{
+  button.disabled=data.status!=='ok';
+  message.textContent=button.disabled?'No model loaded. Train a model and restart the server.':data.model_type.toUpperCase()+' ready';
+}).catch(()=>message.textContent='Local server unavailable.');
+form.onsubmit=async event=>{
+  event.preventDefault();
+  button.disabled=true;
+  meter.hidden=true;
+  message.textContent='Analyzing…';
   try {
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: { 'x-api-key': apiKey },
-      body: formData
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      resultEl.innerHTML = `<span class="fake">Error: ${err.detail}</span>`;
-      return;
-    }
-    const data = await res.json();
-    const cls = data.label === 'REAL' ? 'real' : 'fake';
-    resultEl.innerHTML =
-      `<span class="${cls}">${data.label}</span> (confidence: ${(data.confidence * 100).toFixed(1)}%)
-       <div class="meta">model: ${data.model_type} · latency: ${data.latency_ms} ms</div>`;
-  } catch (e) {
-    resultEl.innerHTML = `<span class="fake">Request failed: ${e}</span>`;
-  } finally {
-    btn.disabled = false;
-  }
-}
+    const response=await fetch('/analyze',{method:'POST',headers:{'X-API-Key':document.querySelector('#key').value},body:new FormData(form)});
+    const data=await response.json();
+    if(!response.ok) throw new Error(data.detail);
+    meter.value=data.fake_score;
+    meter.hidden=false;
+    const label=data.label==='FAKE'?'Synthetic':'Genuine';
+    message.textContent=label+' prediction · synthetic score '+data.fake_score.toFixed(4)+' · '+data.model_type.toUpperCase()+' · '+data.latency_ms+' ms';
+  } catch(error) { message.textContent=error.message; }
+  finally { button.disabled=false; }
+};
 </script>
-</body>
 </html>

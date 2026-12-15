@@ -1,14 +1,5 @@
-"""
-train_baseline.py
-------------------
-Step 6 of the guide: a fast RandomForest baseline trained on averaged
-MFCC features. Get a working end-to-end pipeline before touching the CNN.
+"""Train the MFCC random forest."""
 
-Usage
------
-    python src/train_baseline.py --manifest manifests/asvspoof2019.csv \
-        --out models/baseline_rf.joblib
-"""
 import argparse
 
 import joblib
@@ -18,7 +9,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import classification_report
 
 from features import cached_extract
-from utils import load_config, log
+from utils import load_config, log, validate_manifest
 
 
 def build_feature_matrix(df, cache_dir, cfg_audio):
@@ -30,7 +21,7 @@ def build_feature_matrix(df, cache_dir, cfg_audio):
             "mfcc",
             cache_dir=cache_dir,
             sr=cfg_audio["sample_rate"],
-            n_mfcc=cfg_audio["n_mfcc"]
+            n_mfcc=cfg_audio["n_mfcc"],
         )
         X.append(feat)
         y.append(int(row["label"]))
@@ -40,22 +31,13 @@ def build_feature_matrix(df, cache_dir, cfg_audio):
 
 def main():
     parser = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "--manifest",
-        required=True,
-        help="manifest CSV built by build_manifests.py"
+        "--manifest", required=True, help="manifest CSV built by build_manifests.py"
     )
-    parser.add_argument(
-        "--out",
-        default="models/baseline_rf.joblib"
-    )
-    parser.add_argument(
-        "--config",
-        default="config.yaml"
-    )
+    parser.add_argument("--out", default="models/baseline_rf.joblib")
+    parser.add_argument("--config", default="config.yaml")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -63,48 +45,40 @@ def main():
     rf_cfg = cfg["training"]["baseline"]
 
     df = pd.read_csv(args.manifest)
+    validate_manifest(df)
 
     train_df = df[df["split"] == "train"]
     val_df = df[df["split"] == "val"]
 
     if len(val_df) == 0:
-        # fall back to carving a validation slice out of train (Step 6.2)
+        # fall back to carving a validation slice out of train
         from sklearn.model_selection import train_test_split
 
         train_df, val_df = train_test_split(
             train_df,
             test_size=0.2,
             random_state=rf_cfg["random_state"],
-            stratify=train_df["label"]
+            stratify=train_df["label"],
         )
 
+    if set(train_df["label"]) != {0, 1}:
+        raise ValueError("Training requires real and fake clips")
     log(f"train: {len(train_df)} clips | val: {len(val_df)} clips")
 
     log("extracting MFCC features for train...")
-    X_tr, y_tr = build_feature_matrix(
-        train_df,
-        "features_cache/mfcc",
-        audio_cfg
-    )
+    X_tr, y_tr = build_feature_matrix(train_df, "features_cache/mfcc", audio_cfg)
 
     log("extracting MFCC features for val...")
-    X_val, y_val = build_feature_matrix(
-        val_df,
-        "features_cache/mfcc",
-        audio_cfg
-    )
+    X_val, y_val = build_feature_matrix(val_df, "features_cache/mfcc", audio_cfg)
 
     clf = RandomForestClassifier(
         n_estimators=rf_cfg["n_estimators"],
         random_state=rf_cfg["random_state"],
         class_weight="balanced",
-        n_jobs=-1
+        n_jobs=-1,
     )
 
-    log(
-        "training RandomForest (class_weight='balanced' "
-        "to counter class imbalance)..."
-    )
+    log("training RandomForest (class_weight='balanced' to counter class imbalance)...")
 
     clf.fit(X_tr, y_tr)
 
@@ -112,18 +86,13 @@ def main():
 
     print(
         classification_report(
-            y_val,
-            preds,
-            target_names=["real", "fake"]
+            y_val, preds, labels=[0, 1], zero_division=0, target_names=["real", "fake"]
         )
     )
 
     import os
 
-    os.makedirs(
-        os.path.dirname(args.out) or ".",
-        exist_ok=True
-    )
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
     joblib.dump(clf, args.out)
 

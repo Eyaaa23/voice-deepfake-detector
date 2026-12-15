@@ -1,146 +1,128 @@
-"""
-api/main.py
------------
-Step 10 of the guide: wrap the trained model(s) in a small web API.
+"""Local inference service. Run from the repository root with uvicorn api.main:app."""
 
-Run it (from the project root, with the venv active):
-    uvicorn api.main:app --reload
-
-Then open http://127.0.0.1:8000/docs for the interactive Swagger UI,
-or test from PowerShell:
-    curl.exe -X POST "http://127.0.0.1:8000/analyze" ^
-        -H "x-api-key: dev-local-key" ^
-        -F "file=@test_clip.wav"
-
-Model choice: set MODEL_TYPE=cnn (default) or MODEL_TYPE=rf as an
-environment variable to pick which trained model backs the endpoint.
-
-Hardening included (Step 10.4):
-  - simple API key header check (X-API-Key)
-  - file size limit
-  - basic content-type / extension check
-  - no raw audio is ever written to disk or logged - processed in memory only
-"""
 import io
-import logging
 import os
+import secrets
 import sys
 import time
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 import joblib
+import librosa
 import numpy as np
+import soundfile as sf
 import torch
-from fastapi import FastAPI, File, UploadFile, Header, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi import FastAPI, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
-sys.path.append(os.path.join(os.path.dirname(__file__), "..", "src"))
-from features import load_and_standardize, extract_mfcc, extract_melspectrogram  # noqa: E402
-from model_cnn import load_checkpoint  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from features import SAMPLE_RATE, TARGET_LEN, extract_melspectrogram, extract_mfcc
+from model_cnn import load_checkpoint
+from utils import load_config
 
-# ---------------------------------------------------------------------
-# config (env vars so you never hardcode secrets in the repo)
-# ---------------------------------------------------------------------
-API_KEY = os.environ.get("VDD_API_KEY", "dev-local-key")  # change this for anything real
-MODEL_TYPE = os.environ.get("MODEL_TYPE", "cnn")  # "cnn" or "rf"
-RF_MODEL_PATH = os.environ.get("RF_MODEL_PATH", "models/baseline_rf.joblib")
-CNN_MODEL_PATH = os.environ.get("CNN_MODEL_PATH", "models/cnn.pt")
-MAX_FILE_BYTES = int(os.environ.get("MAX_FILE_BYTES", 15 * 1024 * 1024))  # 15 MB
-SAMPLE_RATE = 16000
+LIMIT = 15 * 1024 * 1024
 
-ALLOWED_EXTENSIONS = {".wav", ".flac", ".mp3", ".m4a", ".ogg"}
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("voice-deepfake-api")
-
-app = FastAPI(title="Voice Deepfake / Audio Fraud Detector")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://127.0.0.1:8080"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-_state = {"clf": None, "cnn": None, "device": "cuda" if torch.cuda.is_available() else "cpu"}
-
-@app.on_event("startup")
-def load_model():
-    if MODEL_TYPE == "rf":
-        if not os.path.exists(RF_MODEL_PATH):
-            logger.warning(f"RF model not found at {RF_MODEL_PATH} - /analyze will fail until it exists")
-        else:
-            _state["clf"] = joblib.load(RF_MODEL_PATH)
-            logger.info(f"loaded RandomForest baseline from {RF_MODEL_PATH}")
+@asynccontextmanager
+async def lifespan(app):
+    app.state.key = os.getenv("VDD_API_KEY")
+    if not app.state.key or not app.state.key.isascii():
+        raise RuntimeError(
+            "Set VDD_API_KEY to a private ASCII value before starting the demo"
+        )
+    kind = os.getenv("MODEL_TYPE", "cnn")
+    if kind not in ("rf", "cnn"):
+        raise ValueError("MODEL_TYPE must be rf or cnn")
+    config = load_config(os.getenv("VDD_CONFIG", str(ROOT / "config.yaml")))["audio"]
+    model = None
+    if kind == "cnn":
+        path = Path(os.getenv("CNN_MODEL_PATH", "models/cnn_model2.pt"))
+        if path.is_file():
+            model, meta = load_checkpoint(path)
+            config = meta.get("audio_cfg", config)
     else:
-        if not os.path.exists(CNN_MODEL_PATH):
-            logger.warning(f"CNN model not found at {CNN_MODEL_PATH} - /analyze will fail until it exists")
-        else:
-            model, _ = load_checkpoint(CNN_MODEL_PATH, device=_state["device"])
-            model.to(_state["device"])
-            _state["cnn"] = model
-            logger.info(f"loaded CNN from {CNN_MODEL_PATH} on {_state['device']}")
+        path = Path(os.getenv("RF_MODEL_PATH", "models/baseline_rf.joblib"))
+        if path.is_file():
+            model = joblib.load(path)
+            if (
+                list(model.classes_) != [0, 1]
+                or model.n_features_in_ != config["n_mfcc"]
+            ):
+                raise ValueError("RF labels or MFCC dimensions do not match")
+    app.state.kind, app.state.model, app.state.config = kind, model, config
+    yield
+    app.state.model = None
 
 
-def check_api_key(x_api_key: str = Header(default=None)):
-    if x_api_key != API_KEY:
-        raise HTTPException(status_code=401, detail="invalid or missing X-API-Key header")
+app = FastAPI(title="Voice classification lab", lifespan=lifespan)
 
 
-class AnalyzeResponse(BaseModel):
-    label: str
-    confidence: float
-    model_type: str
-    latency_ms: float
+@app.get("/")
+def index():
+    return FileResponse(ROOT / "demo/index.html")
 
 
 @app.get("/health")
 def health():
-    ready = _state["clf"] is not None or _state["cnn"] is not None
-    return {"status": "ok" if ready else "model_not_loaded", "model_type": MODEL_TYPE}
+    return {
+        "status": "ok" if app.state.model is not None else "model_not_loaded",
+        "model_type": app.state.kind,
+    }
 
 
-@app.post("/analyze", response_model=AnalyzeResponse)
-async def analyze(file: UploadFile = File(...), x_api_key: str = Header(default=None)):
-    check_api_key(x_api_key)
+def decode(data):
+    with sf.SoundFile(io.BytesIO(data)) as clip:
+        if (
+            clip.format not in ("WAV", "FLAC")
+            or clip.channels > 2
+            or not 8000 <= clip.samplerate <= 96000
+        ):
+            raise ValueError("Unsupported format")
+        samples = clip.read(clip.samplerate * 3, dtype="float32", always_2d=True).mean(
+            axis=1
+        )
+        if samples.size == 0 or not np.isfinite(samples).all():
+            raise ValueError("Invalid signal")
+        samples = librosa.resample(
+            samples, orig_sr=clip.samplerate, target_sr=SAMPLE_RATE
+        )
+    return librosa.util.fix_length(samples, size=TARGET_LEN)
 
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"unsupported file type: {ext or 'unknown'}")
 
-    audio_bytes = await file.read()
-    if len(audio_bytes) > MAX_FILE_BYTES:
-        raise HTTPException(status_code=413, detail="file too large")
-    if len(audio_bytes) == 0:
-        raise HTTPException(status_code=400, detail="empty file")
-
-    t0 = time.time()
+@app.post("/analyze")
+def analyze(file: UploadFile, x_api_key: str = Header(default="")):
+    if not x_api_key.isascii() or not secrets.compare_digest(x_api_key, app.state.key):
+        raise HTTPException(401, "Check your local API key.")
+    if app.state.model is None:
+        raise HTTPException(
+            503, "Train or select a checkpoint and restart the local server."
+        )
+    data = file.file.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise HTTPException(413, "Maximum clip size is 15 MiB.")
+    start = time.perf_counter()
     try:
-        audio = load_and_standardize(audio_bytes, sr=SAMPLE_RATE)
-    except Exception:
-        raise HTTPException(status_code=400, detail="could not decode audio - is this a valid audio file?")
-
-    if MODEL_TYPE == "rf":
-        if _state["clf"] is None:
-            raise HTTPException(status_code=503, detail="RandomForest model not loaded on server")
-        feat = extract_mfcc(audio, sr=SAMPLE_RATE).reshape(1, -1)
-        prob_fake = float(_state["clf"].predict_proba(feat)[0][1])
+        audio = decode(data)
+    except (ValueError, RuntimeError, OSError):
+        raise HTTPException(
+            400, "Select a valid mono or stereo WAV or FLAC file (8–96 kHz)."
+        )
+    cfg = app.state.config
+    if app.state.kind == "rf":
+        features = extract_mfcc(audio, n_mfcc=cfg["n_mfcc"])
+        score = float(app.state.model.predict_proba(features[None, :])[0, 1])
     else:
-        if _state["cnn"] is None:
-            raise HTTPException(status_code=503, detail="CNN model not loaded on server")
-        mel = extract_melspectrogram(audio, sr=SAMPLE_RATE)
-        x = torch.tensor(mel, dtype=torch.float32).unsqueeze(0).unsqueeze(0).to(_state["device"])
-        with torch.no_grad():
-            logits = _state["cnn"](x)
-            prob_fake = float(torch.softmax(logits, dim=1)[0, 1].item())
-
-    label = "FAKE" if prob_fake > 0.5 else "REAL"
-    latency_ms = (time.time() - t0) * 1000
-
-    # log only metadata - never the raw audio content (Step 10.4 / 12.3)
-    logger.info(f"analyze filename={file.filename} label={label} "
-                f"confidence={prob_fake:.3f} latency_ms={latency_ms:.1f}")
-
-    return AnalyzeResponse(label=label, confidence=round(prob_fake, 3),
-                            model_type=MODEL_TYPE, latency_ms=round(latency_ms, 1))
+        mel = extract_melspectrogram(
+            audio, n_mels=cfg["n_mels"], fixed_frames=cfg["mel_time_frames"]
+        )
+        with torch.inference_mode():
+            logits = app.state.model(torch.tensor(mel, dtype=torch.float32)[None, None])
+            score = float(torch.softmax(logits, dim=1)[0, 1])
+    return {
+        "label": "FAKE" if score >= 0.5 else "REAL",
+        "fake_score": score,
+        "model_type": app.state.kind,
+        "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+    }

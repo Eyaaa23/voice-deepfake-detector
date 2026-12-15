@@ -1,38 +1,14 @@
-"""
-build_manifests.py
--------------------
-Step 4 of the guide, made concrete for the three datasets you have:
-ASVspoof 2019/2021, WaveFake, and In-The-Wild.
+"""Convert dataset metadata to filepath, label, dataset and split rows."""
 
-Each dataset ships its "which file is real / which is fake" information
-in a different format (protocol .txt files, folder-per-generator, a
-meta.csv, ...). This script reads each dataset's native format and
-writes out a single, unified manifest CSV with columns:
-
-    filepath,label,dataset,split
-
-label: 0 = real/bonafide, 1 = fake/spoof
-split: train / val / test
-
-Downstream scripts (train_baseline.py, train_cnn.py, evaluate.py,
-cross_dataset_eval.py) only ever read these manifest CSVs - they don't
-need to know anything about each dataset's original layout.
-
-Usage
------
-    python src/build_manifests.py --dataset asvspoof2019
-    python src/build_manifests.py --dataset wavefake
-    python src/build_manifests.py --dataset in_the_wild
-    python src/build_manifests.py --dataset all
-"""
 import argparse
 import csv
 import os
 import random
+import re
 
 import pandas as pd
 
-from utils import load_config, resolve, log, die
+from utils import die, load_config, log, resolve
 
 
 def _write_manifest(rows, out_path):
@@ -47,6 +23,15 @@ def _write_manifest(rows, out_path):
 # ---------------------------------------------------------------------
 # ASVspoof 2019 (has official train/dev/eval protocol files)
 # ---------------------------------------------------------------------
+def parse_label(value):
+    key = re.sub(r"[-_ ]", "", str(value).strip().lower())
+    if key in {"bonafide", "real", "genuine"}:
+        return 0
+    if key in {"spoof", "fake", "synthetic", "deepfake"}:
+        return 1
+    raise ValueError(f"Unknown label {value!r}")
+
+
 def build_asvspoof2019(cfg):
     d = cfg["datasets"]["asvspoof2019"]
     root = d["root"]
@@ -67,7 +52,7 @@ def build_asvspoof2019(cfg):
                 # official format: SPEAKER_ID AUDIO_FILE_NAME - SYSTEM_ID KEY
                 fname = tokens[1]
                 key = tokens[-1].lower()  # "bonafide" or "spoof"
-                label = 0 if key == "bonafide" else 1
+                label = parse_label(key)
                 fpath = resolve(audio_dir, fname + ext)
                 if os.path.exists(fpath):
                     rows.append([fpath, label, "asvspoof2019", split_name])
@@ -78,8 +63,10 @@ def build_asvspoof2019(cfg):
     test_rows = parse_split(d["eval_protocol"], d["eval_audio_dir"], "test")
 
     all_rows = train_rows + val_rows + test_rows
-    if not all_rows:
-        die("No ASVspoof2019 files found. Check config.yaml paths under datasets.asvspoof2019.")
+    if not (train_rows and val_rows and test_rows):
+        die(
+            "Missing ASVspoof2019 train, validation or test data. Check config.yaml paths under datasets.asvspoof2019."
+        )
     _write_manifest(all_rows, "manifests/asvspoof2019.csv")
 
 
@@ -105,7 +92,9 @@ def build_asvspoof2021(cfg):
 
     missing_dirs = [p for p in audio_dirs if not os.path.isdir(p)]
     if missing_dirs:
-        log(f"  ! warning: these eval_audio_dir entries don't exist and will be skipped:")
+        log(
+            "  ! warning: these eval_audio_dir entries don't exist and will be skipped:"
+        )
         for p in missing_dirs:
             log(f"      {p}")
     audio_dirs = [p for p in audio_dirs if os.path.isdir(p)]
@@ -120,7 +109,9 @@ def build_asvspoof2021(cfg):
             if len(tokens) < 2:
                 continue
             fname = tokens[1]
-            label_token = next((t for t in tokens if t.lower() in ("bonafide", "spoof")), None)
+            label_token = next(
+                (t for t in tokens if t.lower() in ("bonafide", "spoof")), None
+            )
             if label_token is None:
                 continue
             label = 0 if label_token.lower() == "bonafide" else 1
@@ -138,11 +129,15 @@ def build_asvspoof2021(cfg):
                 not_found += 1
 
     if not_found:
-        log(f"  ! {not_found} protocol entries had no matching audio file across all "
-            f"{len(audio_dirs)} configured directories (fine if you only downloaded some parts)")
+        log(
+            f"  ! {not_found} protocol entries had no matching audio file across all "
+            f"{len(audio_dirs)} configured directories (fine if you only downloaded some parts)"
+        )
 
     if not rows:
-        die("No ASVspoof2021 files found. Check config.yaml paths under datasets.asvspoof2021.")
+        die(
+            "No ASVspoof2021 files found. Check config.yaml paths under datasets.asvspoof2021."
+        )
     _write_manifest(rows, "manifests/asvspoof2021.csv")
 
 
@@ -164,10 +159,13 @@ def build_wavefake(cfg):
         fake_files.extend(_list_audio(fake_dir, ext))
 
     if not real_files or not fake_files:
-        die("WaveFake real/fake folders came up empty. Check config.yaml datasets.wavefake paths.")
+        die(
+            "WaveFake real/fake folders came up empty. Check config.yaml datasets.wavefake paths."
+        )
 
-    rows = ([[f, 0, "wavefake", None] for f in real_files] +
-            [[f, 1, "wavefake", None] for f in fake_files])
+    rows = [[f, 0, "wavefake", None] for f in real_files] + [
+        [f, 1, "wavefake", None] for f in fake_files
+    ]
     rows = _assign_splits(rows, cfg["split"], rng)
     _write_manifest(rows, "manifests/wavefake.csv")
 
@@ -193,7 +191,7 @@ def build_in_the_wild(cfg):
 
     def norm_label(v):
         v = str(v).strip().lower()
-        return 0 if v in ("bonafide", "bona-fide", "real", "genuine") else 1
+        return parse_label(v)
 
     rows = []
     for _, r in df.iterrows():
@@ -205,21 +203,24 @@ def build_in_the_wild(cfg):
             rows.append([fpath, norm_label(r[label_col]), "in_the_wild", None])
 
     if not rows:
-        die("No In-The-Wild files matched. Check config.yaml datasets.in_the_wild paths and meta.csv columns.")
+        die(
+            "No In-The-Wild files matched. Check config.yaml datasets.in_the_wild paths and meta.csv columns."
+        )
 
     rows = _assign_splits(rows, cfg["split"], rng)
     _write_manifest(rows, "manifests/in_the_wild.csv")
 
 
 # ---------------------------------------------------------------------
-# Generic real/fake folder scanner (for your own recordings, Step 4)
+# Generic real/fake folder scanner (for your own recordings)
 # ---------------------------------------------------------------------
 def build_generic(real_dir, fake_dir, dataset_name, cfg):
     rng = random.Random(cfg["split"]["random_state"])
     real_files = _list_audio(real_dir, ".wav") + _list_audio(real_dir, ".flac")
     fake_files = _list_audio(fake_dir, ".wav") + _list_audio(fake_dir, ".flac")
-    rows = ([[f, 0, dataset_name, None] for f in real_files] +
-            [[f, 1, dataset_name, None] for f in fake_files])
+    rows = [[f, 0, dataset_name, None] for f in real_files] + [
+        [f, 1, dataset_name, None] for f in fake_files
+    ]
     rows = _assign_splits(rows, cfg["split"], rng)
     _write_manifest(rows, f"manifests/{dataset_name}.csv")
 
@@ -230,12 +231,16 @@ def build_generic(real_dir, fake_dir, dataset_name, cfg):
 def _list_audio(folder, ext):
     if not os.path.isdir(folder):
         return []
-    return [os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith(ext)]
+    return [
+        os.path.join(folder, f)
+        for f in sorted(os.listdir(folder))
+        if f.lower().endswith(ext)
+    ]
 
 
 def _assign_splits(rows, split_cfg, rng):
     """For datasets without an official train/dev/eval split, do a
-    random stratified-by-label 70/15/15 split (Step 4.3)."""
+    random stratified-by-label 70/15/15 split."""
     reals = [r for r in rows if r[1] == 0]
     fakes = [r for r in rows if r[1] == 1]
     rng.shuffle(reals)
@@ -245,27 +250,33 @@ def _assign_splits(rows, split_cfg, rng):
         n = len(lst)
         n_train = int(n * split_cfg["train"])
         n_val = int(n * split_cfg["val"])
-        return lst[:n_train], lst[n_train:n_train + n_val], lst[n_train + n_val:]
+        return lst[:n_train], lst[n_train : n_train + n_val], lst[n_train + n_val :]
 
     r_tr, r_val, r_te = split_list(reals)
     f_tr, f_val, f_te = split_list(fakes)
 
     out = []
     for r in r_tr + f_tr:
-        r[3] = "train"; out.append(r)
+        r[3] = "train"
+        out.append(r)
     for r in r_val + f_val:
-        r[3] = "val"; out.append(r)
+        r[3] = "val"
+        out.append(r)
     for r in r_te + f_te:
-        r[3] = "test"; out.append(r)
+        r[3] = "test"
+        out.append(r)
     return out
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__,
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--dataset", required=True,
-                         choices=["asvspoof2019", "asvspoof2021", "wavefake",
-                                  "in_the_wild", "all"])
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--dataset",
+        required=True,
+        choices=["asvspoof2019", "asvspoof2021", "wavefake", "in_the_wild", "all"],
+    )
     parser.add_argument("--config", default="config.yaml")
     args = parser.parse_args()
 
@@ -282,10 +293,8 @@ def main():
         log(f"building manifest for {name} ...")
         try:
             builders[name](cfg)
-        except SystemExit:
-            raise
-        except Exception as e:
-            log(f"  ! failed to build {name}: {e}")
+        except (OSError, ValueError, KeyError) as e:
+            die(f"  ! failed to build {name}: {e}")
 
 
 if __name__ == "__main__":

@@ -1,37 +1,33 @@
-"""
-evaluate.py
------------
-Step 8 of the guide: proper evaluation beyond raw accuracy. Works for
-either model type.
+"""Evaluate a fixed checkpoint and export metrics and a confusion matrix."""
 
-Usage
------
-    python src/evaluate.py --model models/baseline_rf.joblib --model-type rf \
-        --manifest manifests/asvspoof2019.csv --split test \
-        --out reports/asvspoof2019_rf_report.json
-
-    python src/evaluate.py --model models/cnn.pt --model-type cnn \
-        --manifest manifests/asvspoof2019.csv --split test \
-        --out reports/asvspoof2019_cnn_report.json
-"""
 import argparse
-from tqdm import tqdm
 import json
 import os
 
 import joblib
+import matplotlib
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.metrics import (accuracy_score, precision_score, recall_score,
-                              f1_score, roc_auc_score, roc_curve, confusion_matrix)
-import matplotlib
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+    roc_curve,
+)
+from tqdm import tqdm
+
+from utils import validate_manifest
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from dataset_torch import SpectrogramDataset
 from features import cached_extract
 from model_cnn import load_checkpoint
-from dataset_torch import SpectrogramDataset
 from utils import load_config, log
 
 
@@ -45,22 +41,20 @@ def equal_error_rate(y_true, y_scores):
 def get_scores_rf(model_path, manifest, split, audio_cfg):
     clf = joblib.load(model_path)
     df = pd.read_csv(manifest)
+    validate_manifest(df)
     df = df[df["split"] == split]
 
     X, y = [], []
 
     for _, row in tqdm(
-        df.iterrows(),
-        total=len(df),
-        desc=f"Extracting MFCCs ({split})",
-        unit="file"
+        df.iterrows(), total=len(df), desc=f"Extracting MFCCs ({split})", unit="file"
     ):
         feat = cached_extract(
             row["filepath"],
             "mfcc",
             cache_dir="features_cache/mfcc",
             sr=audio_cfg["sample_rate"],
-            n_mfcc=audio_cfg["n_mfcc"]
+            n_mfcc=audio_cfg["n_mfcc"],
         )
         X.append(feat)
         y.append(int(row["label"]))
@@ -82,17 +76,13 @@ def get_scores_cnn(model_path, manifest, split, audio_cfg):
         split=split,
         sr=audio_cfg["sample_rate"],
         n_mels=audio_cfg["n_mels"],
-        fixed_frames=audio_cfg["mel_time_frames"]
+        fixed_frames=audio_cfg["mel_time_frames"],
     )
 
     y, probs = [], []
 
     with torch.no_grad():
-        for i in tqdm(
-            range(len(ds)),
-            desc=f"Evaluating CNN ({split})",
-            unit="file"
-        ):
+        for i in tqdm(range(len(ds)), desc=f"Evaluating CNN ({split})", unit="file"):
             x, label = ds[i]
 
             x = x.unsqueeze(0).to(device)
@@ -108,10 +98,21 @@ def get_scores_cnn(model_path, manifest, split, audio_cfg):
 
 
 def full_report(y_true, probs, threshold=0.5):
+    y_true, probs = np.asarray(y_true), np.asarray(probs)
+    if not 0 <= threshold <= 1 or not y_true.size or y_true.shape != probs.shape:
+        raise ValueError("Check threshold and sample counts")
+    if not np.isin(y_true, [0, 1]).all() or not ((0 <= probs) & (probs <= 1)).all():
+        raise ValueError("Expected binary labels and finite scores in [0, 1]")
     preds = (probs >= threshold).astype(int)
     report = {
-        "n_samples": int(len(y_true)),
+        "n_samples": len(y_true),
         "threshold": threshold,
+        "predicted_fake_fraction": float(preds.mean()),
+        "balanced_accuracy": float(
+            np.mean([np.mean(preds[y_true == k] == k) for k in (0, 1)])
+        )
+        if len(set(y_true)) == 2
+        else None,
         "accuracy": float(accuracy_score(y_true, preds)),
         "precision_fake": float(precision_score(y_true, preds, zero_division=0)),
         "recall_fake": float(recall_score(y_true, preds, zero_division=0)),
@@ -120,7 +121,7 @@ def full_report(y_true, probs, threshold=0.5):
         "eer": equal_error_rate(y_true, probs) if len(set(y_true)) > 1 else None,
         "confusion_matrix": {
             "labels": ["real", "fake"],
-            "matrix": confusion_matrix(y_true, preds).tolist(),
+            "matrix": confusion_matrix(y_true, preds, labels=[0, 1]).tolist(),
         },
     }
     return report
@@ -130,9 +131,12 @@ def save_confusion_plot(report, out_png):
     cm = np.array(report["confusion_matrix"]["matrix"])
     fig, ax = plt.subplots(figsize=(4, 4))
     im = ax.imshow(cm, cmap="Blues")
-    ax.set_xticks([0, 1]); ax.set_xticklabels(["real", "fake"])
-    ax.set_yticks([0, 1]); ax.set_yticklabels(["real", "fake"])
-    ax.set_xlabel("predicted"); ax.set_ylabel("actual")
+    ax.set_xticks([0, 1])
+    ax.set_xticklabels(["real", "fake"])
+    ax.set_yticks([0, 1])
+    ax.set_yticklabels(["real", "fake"])
+    ax.set_xlabel("predicted")
+    ax.set_ylabel("actual")
     for i in range(2):
         for j in range(2):
             ax.text(j, i, cm[i, j], ha="center", va="center", color="black")
@@ -144,15 +148,20 @@ def save_confusion_plot(report, out_png):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__,
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--model", required=True)
     parser.add_argument("--model-type", required=True, choices=["rf", "cnn"])
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--split", default="test")
-    parser.add_argument("--threshold", type=float, default=0.5,
-                         help="decision threshold on P(fake); lower it to catch more fraud "
-                              "at the cost of more false alarms (Step 8.3)")
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.5,
+        help="decision threshold on P(fake); lower it to catch more fraud "
+        "at the cost of more false alarms",
+    )
     parser.add_argument("--out", default="reports/report.json")
     parser.add_argument("--config", default="config.yaml")
     args = parser.parse_args()
@@ -179,8 +188,10 @@ def main():
     png_path = os.path.splitext(args.out)[0] + "_confusion.png"
     save_confusion_plot(report, png_path)
 
-    log(f"accuracy={report['accuracy']:.3f}  f1_fake={report['f1_fake']:.3f}  "
-        f"auc={report['auc']}  eer={report['eer']}")
+    log(
+        f"accuracy={report['accuracy']:.3f}  f1_fake={report['f1_fake']:.3f}  "
+        f"auc={report['auc']}  eer={report['eer']}"
+    )
     log(f"full report -> {args.out}")
     log(f"confusion matrix plot -> {png_path}")
 

@@ -1,23 +1,22 @@
+.venv/
 venv/
 __pycache__/
-*.pyc
+*.py[cod]
 .ipynb_checkpoints/
-
-# never commit raw or processed audio
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+config.local.yaml
 data/
 features_cache/
 *.wav
 *.flac
 *.mp3
-
-# trained models can be large; keep out of git unless you use LFS
-models/*.joblib
-models/*.pt
-
-# local secrets
-.env
-manifests/*.csv
-src/manifests/
-__pycache__/
+*.m4a
+*.ogg
 *.joblib
 *.pt
+*.pth
+manifests/*.csv
+reports/runs/
